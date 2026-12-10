@@ -1,0 +1,13 @@
+[Unit]
+Description=Telegram Security Monitor (Login, Unlock & Failed Password Alerts)
+After=graphical-session.target network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/bin/telegram-security-monitor.py
+Restart=on-failure
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=default.target
