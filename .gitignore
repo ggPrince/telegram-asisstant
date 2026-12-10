@@ -1,0 +1,33 @@
+# Secrets & sessions (NEVER commit)
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+
+# Databases & runtime data
+*.db
+*.sqlite
+*.sqlite3
+data/
+logs/
+temp/
+downloads/
+
+# Python & IDE
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.vscode/
+.idea/
+
+# Backups & archives
+*.zip
+*.tar.gz
+*.bak
+project_code_dump.txt
+update_env_keys.py
+run_background.vbs
