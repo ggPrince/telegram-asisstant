@@ -118,9 +118,18 @@ class PrinceBridgeClient:
         )
         return res if isinstance(res, dict) else None
 
-    async def list_reminders(self) -> list[dict] | None:
-        res = await self._request("GET", "/api/v1/reminders")
+    async def list_reminders(self, status: str | None = None) -> list[dict] | None:
+        qs = f"?status={status}" if status else ""
+        res = await self._request("GET", f"/api/v1/reminders{qs}")
         return res if isinstance(res, list) else None
+
+    async def update_reminder(self, reminder_id: str, **fields: Any) -> dict | None:
+        res = await self._request("PATCH", f"/api/v1/reminders/{reminder_id}", fields)
+        return res if isinstance(res, dict) else None
+
+    async def delete_reminder(self, reminder_id: str) -> dict | None:
+        res = await self._request("DELETE", f"/api/v1/reminders/{reminder_id}")
+        return res if isinstance(res, dict) else None
 
     # --- Expenses ---
     async def create_expense(
@@ -140,6 +149,10 @@ class PrinceBridgeClient:
     async def list_expenses(self) -> list[dict] | None:
         res = await self._request("GET", "/api/v1/expenses")
         return res if isinstance(res, list) else None
+
+    async def delete_expense(self, expense_id: str) -> dict | None:
+        res = await self._request("DELETE", f"/api/v1/expenses/{expense_id}")
+        return res if isinstance(res, dict) else None
 
     # --- Unified AI Chat (Telegram <-> Dashboard shared memory) ---
     async def chat_quick(self, content: str, provider: str | None = None, model: str | None = None) -> dict | None:

@@ -3,7 +3,8 @@ import re
 import asyncio
 import logging
 from groq import Groq
-import google.generativeai as genai
+from google import genai
+from google.genai import types as genai_types
 from services.key_manager import key_pool
 from services.text_utils import clean_telegram_markdown
 
@@ -63,11 +64,11 @@ def detect_audio_mime(file_path: str) -> str:
 
 GEMINI_AUDIO_MODELS = [
     "gemini-2.5-flash",
-    "gemini-flash-latest"
+    "gemini-3.5-flash-lite",
 ]
 
 async def transcribe_with_gemini(file_path: str) -> str:
-    """Gemini Multimodal Audio orqali o'zbekcha nutqni 100% aniqlikda transkripsiya qilish."""
+    """Rasmiy google-genai SDK (Multimodal Audio) orqali o'zbekcha nutqni transkripsiya qilish."""
     if not os.path.exists(file_path):
         return ""
 
@@ -75,7 +76,7 @@ async def transcribe_with_gemini(file_path: str) -> str:
         audio_bytes = f.read()
 
     mime_type = detect_audio_mime(file_path)
-    audio_part = {"mime_type": mime_type, "data": audio_bytes}
+    audio_part = genai_types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
     prompt = (
         "Quyidagi audio xabardagi nutqni aniq, ravon va to'g'ri o'zbek lotin yozuvida transkripsiya qiling. "
         "Agar nutq o'zbek tilida bo'lsa, adabiy o'zbek lotin imlosida yozing (o', g', sh, ch, q, h to'g'ri bo'lsin). "
@@ -84,24 +85,26 @@ async def transcribe_with_gemini(file_path: str) -> str:
 
     total_keys = max(1, len(key_pool.keys))
     for model_name in GEMINI_AUDIO_MODELS:
-        for attempt in range(total_keys):
+        for _ in range(total_keys):
             key = key_pool.get_key()
             if not key:
                 break
             try:
-                genai.configure(api_key=key)
-                model = genai.GenerativeModel(model_name)
-                response = await asyncio.to_thread(model.generate_content, [audio_part, prompt])
+                client = genai.Client(api_key=key)
+                response = await asyncio.to_thread(
+                    client.models.generate_content,
+                    model=model_name,
+                    contents=[audio_part, prompt],
+                )
                 if response and response.text:
                     text = response.text.strip()
-                    # Tozalash
                     text = normalize_to_uzbek_latin(text)
                     text = clean_telegram_markdown(text)
                     if text:
                         return text
             except Exception as e:
                 err_str = str(e).lower()
-                if "429" in err_str or "quota" in err_str or "rate" in err_str:
+                if "429" in err_str or "quota" in err_str or "rate" in err_str or "resource_exhausted" in err_str:
                     key_pool.report_rate_limit(key)
                     logger.warning(f"Gemini STT key limit ({model_name}), keyingi kalitga o'tilmoqda...")
                     continue

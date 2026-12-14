@@ -6,20 +6,25 @@ import json
 import logging
 import asyncio
 from groq import Groq
-import google.generativeai as genai
-from google.api_core import exceptions
+from google import genai
+from google.genai import types as genai_types
 from services import ai_tools
 from services.key_manager import key_pool
+from services.prince_bridge import get_prince_bridge
 
 logger = logging.getLogger("AIAgent")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 
 AGENT_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-flash-latest"
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
 ]
+
+_TG_LOCAL_KEYWORDS = (
+    "o'qilmagan", "oqilmagan", "unread", "xabar yoz", "xabar yubor", "xabar jo'nat",
+    "chat tarix", "kim yozdi", "bildirishnoma", "notification", "yozib qo'y",
+)
 
 GROQ_TOOLS = [
     {
@@ -183,43 +188,55 @@ async def process_with_groq(client, user_prompt: str, source: str = "text") -> s
 
 
 async def process_with_gemini(client, user_prompt: str, source: str = "text") -> str:
-    """Tezkor Gemini chaqiruvi (3.5s timeout bilan)."""
+    """Rasmiy google-genai SDK orqali tezkor Gemini chaqiruvi."""
     current_key = key_pool.get_key()
     if not current_key:
         return await process_with_groq(client, user_prompt, source=source)
 
-    genai.configure(api_key=current_key)
-
     async def _call_gemini():
-        model = genai.GenerativeModel(
-            model_name="gemini-flash-latest",
-            system_instruction=SYSTEM_INSTRUCTION
+        gclient = genai.Client(api_key=current_key)
+        res = await asyncio.to_thread(
+            gclient.models.generate_content,
+            model=AGENT_MODELS[0],
+            contents=user_prompt,
+            config=genai_types.GenerateContentConfig(
+                system_instruction=SYSTEM_INSTRUCTION,
+            ),
         )
-        res = await asyncio.to_thread(model.generate_content, user_prompt)
         return res.text.strip() if res and res.text else None
 
     try:
-        answer = await asyncio.wait_for(_call_gemini(), timeout=3.5)
+        answer = await asyncio.wait_for(_call_gemini(), timeout=8.0)
         if answer:
             return answer
     except asyncio.TimeoutError:
-        logger.warning("Gemini 3.5 soniyada ulgurmadi. Tezkor Groq'ga uzatilmoqda...")
-    except exceptions.ResourceExhausted:
-        key_pool.report_rate_limit(current_key, cooldown_seconds=60)
-        logger.warning("Gemini 429 berdi. Groq'ga uzatilmoqda...")
+        logger.warning("Gemini timeout berdi. Tezkor Groq'ga uzatilmoqda...")
     except Exception as e:
-        logger.warning(f"Gemini xatosi ({e}). Groq'ga uzatilmoqda...")
+        err_s = str(e).lower()
+        if "429" in err_s or "resource_exhausted" in err_s or "quota" in err_s:
+            key_pool.report_rate_limit(current_key, cooldown_seconds=60)
+            logger.warning("Gemini 429 berdi. Groq'ga uzatilmoqda...")
+        else:
+            logger.warning(f"Gemini xatosi ({e}). Groq'ga uzatilmoqda...")
 
     return await process_with_groq(client, user_prompt, source=source)
 
 
 async def process_ai_query(client, user_prompt: str, source: str = "text") -> str:
     """
-    source == "text": FAQAT Google Gemini orqali javob beradi.
-    source == "voice": Tezkor muqobil (Groq) orqali ishlaydi.
-    AI Memory integratsiyalangan.
+    Yagona AI marshrutizatori:
+    1. Telegram-spetsifik bo'lmagan so'rovlar avval PRINCE AI Core avtonom agentiga yo'naltiriladi.
+    2. Telegram chat tarixi / o'qilmagan xabarlar / Core offline holatida lokal Groq + google-genai zaxira ishlaydi.
     """
     owner_id = int(getattr(config, 'OWNER_ID', 0) or getattr(config, 'ADMIN_USER_ID', 0))
+    lower_p = (user_prompt or "").lower()
+    is_tg_local = any(kw in lower_p for kw in _TG_LOCAL_KEYWORDS)
+
+    if not is_tg_local and get_prince_bridge().is_ready:
+        core_res = await get_prince_bridge().chat_quick(user_prompt)
+        if core_res and core_res.get("reply"):
+            return clean_telegram_markdown(str(core_res["reply"]))
+
     full_prompt = user_prompt
     try:
         recent_mem = await get_recent_memory(owner_id, limit=4)
@@ -261,17 +278,22 @@ async def process_ai_query(client, user_prompt: str, source: str = "text") -> st
 
 
 async def process_with_gemini_fallback(client, user_prompt: str) -> str:
-    """Gemini zaxira modeli."""
+    """Rasmiy google-genai SDK zaxira modeli."""
     current_key = key_pool.get_key()
     if not current_key:
         return "⚠️ API kalit topilmadi."
 
-    genai.configure(api_key=current_key)
+    gclient = genai.Client(api_key=current_key)
     for model_name in AGENT_MODELS:
         try:
-            model = genai.GenerativeModel(model_name=model_name, system_instruction=SYSTEM_INSTRUCTION)
-            chat = model.start_chat(enable_automatic_function_calling=False)
-            resp = await asyncio.to_thread(chat.send_message, user_prompt)
+            resp = await asyncio.to_thread(
+                gclient.models.generate_content,
+                model=model_name,
+                contents=user_prompt,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                ),
+            )
             return resp.text.strip() if resp and resp.text else "Bajarildi."
         except Exception as e:
             logger.warning(f"Gemini fallback xatosi ({model_name}): {e}")

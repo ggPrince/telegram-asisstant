@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 import config
 from database.connection import get_db
+from services.prince_bridge import get_prince_bridge
 
 logger = logging.getLogger("ConfirmationManager")
 TZ = ZoneInfo(getattr(config, "TIMEZONE", "Asia/Tashkent"))
@@ -132,33 +133,55 @@ async def execute_confirmed_action(client, action_type: str, payload: dict, user
             )
             await db.commit()
             d_id = cursor.lastrowid
+            if get_prince_bridge().is_ready:
+                await get_prince_bridge().create_task(
+                    title=f"[{subject}] {title}",
+                    priority="high",
+                    due_at=f"{date_str}T09:00:00+05:00" if date_str else None,
+                )
             return f"✅ **Deadline saqlandi!** (ID: `#{d_id}`)\n📖 Fan: **{subject}**\n📝 Vazifa: {title}\n📅 Muddat: `{date_str}`"
 
         # 2. DEADLINE O'CHIRISH
         elif action_type == "DEADLINE_DELETE":
             target_id = payload.get("target_id")
             if target_id:
+                async with db.execute(
+                    "SELECT subject, title FROM study_deadlines WHERE id = ? AND user_id = ?",
+                    (target_id, user_id),
+                ) as c_sel:
+                    drow = await c_sel.fetchone()
                 cursor = await db.execute(
                     "DELETE FROM study_deadlines WHERE id = ? AND user_id = ?",
                     (target_id, user_id)
                 )
                 await db.commit()
                 if cursor.rowcount > 0:
+                    if drow and get_prince_bridge().is_ready:
+                        expected = f"[{drow['subject']}] {drow['title']}"
+                        for ct in (await get_prince_bridge().list_tasks() or []):
+                            if ct.get("title") == expected:
+                                await get_prince_bridge().delete_task(ct["id"])
+                                break
                     return f"🗑 Deadline `#{target_id}` butunlay o'chirildi."
             return "❌ O'chirish uchun deadline topilmadi."
 
-        # 3. REMINDER YARATISH
+        # 3. REMINDER YARATISH (Core reminder_worker dublikat himoyasi bilan)
         elif action_type == "REMINDER_CREATE":
             msg_text = payload.get("title") or "Eslatma"
             date_str = payload.get("date")
             time_str = payload.get("time") or "09:00:00"
             trigger_str = f"{date_str} {time_str}"
             now_str = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
+            iso_str = f"{date_str}T{time_str}+05:00"
+
+            synced = await get_prince_bridge().create_reminder(msg_text, iso_str, channel="both")
+            local_sent = 1 if synced else 0
+            local_status = "SYNCED_CORE" if synced else "PENDING"
 
             cursor = await db.execute(
                 """INSERT INTO reminders (user_id, chat_id, message, remind_at, is_sent, status, created_at)
-                   VALUES (?, ?, ?, ?, 0, 'PENDING', ?)""",
-                (user_id, user_id, msg_text, trigger_str, now_str)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, user_id, msg_text, trigger_str, local_sent, local_status, now_str)
             )
             await db.commit()
             rem_id = cursor.lastrowid
@@ -168,12 +191,22 @@ async def execute_confirmed_action(client, action_type: str, payload: dict, user
         elif action_type == "REMINDER_DELETE":
             target_id = payload.get("target_id")
             if target_id:
+                async with db.execute(
+                    "SELECT message FROM reminders WHERE id = ? AND user_id = ?",
+                    (target_id, user_id),
+                ) as c_sel:
+                    rrow = await c_sel.fetchone()
                 cursor = await db.execute(
                     "UPDATE reminders SET is_sent = 1, status = 'CANCELLED' WHERE id = ? AND user_id = ?",
                     (target_id, user_id)
                 )
                 await db.commit()
                 if cursor.rowcount > 0:
+                    if rrow and get_prince_bridge().is_ready:
+                        for cr in (await get_prince_bridge().list_reminders(status="pending") or []):
+                            if cr.get("message") == rrow["message"]:
+                                await get_prince_bridge().update_reminder(cr["id"], status="cancelled")
+                                break
                     return f"✅ Eslatma `#{target_id}` bekor qilindi."
             return "❌ Bekor qilish uchun eslatma topilmadi."
 
@@ -186,18 +219,30 @@ async def execute_confirmed_action(client, action_type: str, payload: dict, user
             )
             await db.commit()
             note_id = cursor.lastrowid
+            if get_prince_bridge().is_ready:
+                await get_prince_bridge().create_note(content, tags=["telegram", "voice"])
             return f"✅ **Qayd saqlandi!** (ID: `#{note_id}`)\n📝 {content}"
 
         # 6. NOTE O'CHIRISH
         elif action_type == "NOTE_DELETE":
             target_id = payload.get("target_id")
             if target_id:
+                async with db.execute(
+                    "SELECT content FROM notes WHERE id = ? AND user_id = ?",
+                    (target_id, user_id),
+                ) as c_sel:
+                    nrow = await c_sel.fetchone()
                 cursor = await db.execute(
                     "DELETE FROM notes WHERE id = ? AND user_id = ?",
                     (target_id, user_id)
                 )
                 await db.commit()
                 if cursor.rowcount > 0:
+                    if nrow and get_prince_bridge().is_ready:
+                        for cn in (await get_prince_bridge().list_notes() or []):
+                            if cn.get("content") == nrow["content"]:
+                                await get_prince_bridge().delete_note(cn["id"])
+                                break
                     return f"🗑 Qayd `#{target_id}` o'chirildi."
             return "❌ O'chirish uchun qayd topilmadi."
 
