@@ -92,6 +92,11 @@ def register_notes_handlers(client):
 
             note_id = int(arg)
             db = await get_db()
+            async with db.execute(
+                "SELECT content FROM notes WHERE id = ? AND user_id = ?",
+                (note_id, event.sender_id),
+            ) as c_sel:
+                nrow = await c_sel.fetchone()
             cursor = await db.execute(
                 "DELETE FROM notes WHERE id = ? AND user_id = ?",
                 (note_id, event.sender_id),
@@ -101,6 +106,18 @@ def register_notes_handlers(client):
             await db.close()
 
             if deleted_count > 0:
-                await event.reply(f"🗑 Eslatma `#{note_id}` o'chirildi.")
+                synced_del = False
+                if nrow and get_prince_bridge().is_ready:
+                    try:
+                        core_notes = await get_prince_bridge().list_notes() or []
+                        for cn in core_notes:
+                            if cn.get("content") == nrow["content"]:
+                                res = await get_prince_bridge().delete_note(cn["id"])
+                                synced_del = res is not None
+                                break
+                    except Exception:
+                        pass
+                note_sync = "\n🔗 *PRINCE Dashboard'dan ham o'chirildi*" if synced_del else ""
+                await event.reply(f"🗑 Eslatma `#{note_id}` o'chirildi.{note_sync}")
             else:
                 await event.reply(f"❌ `#{note_id}` raqamli eslatma topilmadi.")

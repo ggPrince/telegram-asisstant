@@ -14,6 +14,41 @@ logger = logging.getLogger("Reminders")
 DB_PATH = os.path.join(config.DATA_DIR, "assistant.db")
 TZ = ZoneInfo(getattr(config, "TIMEZONE", "Asia/Tashkent"))
 
+
+async def _list_unified_reminders() -> list[dict]:
+    """PRINCE Core va lokal SQLite dagi kutilayotgan eslatmalarni dublikatsiz birlashtiradi."""
+    items: list[dict] = []
+    seen_core: set[tuple[str, str]] = set()
+    if get_prince_bridge().is_ready:
+        core_rems = await get_prince_bridge().list_reminders(status="pending") or []
+        for cr in core_rems:
+            if cr.get("status") != "pending":
+                continue
+            rem_at = str(cr.get("remind_at") or "")
+            msg = str(cr.get("message") or "")
+            items.append({"origin": "core", "id": cr["id"], "message": msg, "remind_at": rem_at})
+            seen_core.add((msg.strip().lower(), rem_at[:16]))
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, message, remind_at FROM reminders WHERE is_sent = 0 ORDER BY remind_at ASC LIMIT 25"
+            )
+            rows = await cursor.fetchall()
+            for r in rows:
+                key = (str(r["message"]).strip().lower(), str(r["remind_at"])[:16])
+                if key not in seen_core:
+                    items.append({
+                        "origin": "local",
+                        "id": r["id"],
+                        "message": r["message"],
+                        "remind_at": r["remind_at"],
+                    })
+    except Exception:
+        pass
+    items.sort(key=lambda x: str(x["remind_at"]))
+    return items
+
 async def reminder_worker():
     """Fonda har 15 soniyada vaqti kelgan eslatmalarni tekshiruvchi loop."""
     while True:
@@ -84,31 +119,29 @@ def register_reminders_handlers(client):
 
         raw = text.strip()
 
-        # Tartib raqami (1, 2, 3...) orqali bekor qilish
+        # Tartib raqami (1, 2, 3...) orqali bekor qilish (Core + lokal SQLite yagona ro'yxat)
         if raw.lower().startswith("cancel "):
             parts = raw.split()
             if len(parts) == 2 and parts[1].isdigit():
                 target_num = int(parts[1])
+                unified = await _list_unified_reminders()
+                if not unified:
+                    await event.reply("📭 Bekor qilish uchun faol eslatmalar yo'q.")
+                    return
+
+                if 1 <= target_num <= len(unified):
+                    item = unified[target_num - 1]
+                    if item["origin"] == "core":
+                        await get_prince_bridge().update_reminder(item["id"], status="cancelled")
+                    else:
+                        async with aiosqlite.connect(DB_PATH) as db:
+                            await db.execute("UPDATE reminders SET is_sent = 1, status = 'CANCELLED' WHERE id = ?", (item["id"],))
+                            await db.commit()
+                    await event.reply(f"✅ **{target_num}-eslatma** bekor qilindi:\n📝 *{item['message']}*")
+                    return
+
                 async with aiosqlite.connect(DB_PATH) as db:
                     db.row_factory = aiosqlite.Row
-                    cursor = await db.execute("SELECT id, message, remind_at FROM reminders WHERE is_sent = 0 ORDER BY remind_at ASC")
-                    rows = await cursor.fetchall()
-
-                    if not rows:
-                        await event.reply("📭 Bekor qilish uchun faol eslatmalar yo'q.")
-                        return
-
-                    # 1. Ro'yxatdagi tartib raqami bo'yicha o'chirish (1..N)
-                    if 1 <= target_num <= len(rows):
-                        target_row = rows[target_num - 1]
-                        rem_id = target_row["id"]
-                        rem_msg = target_row["message"]
-                        await db.execute("UPDATE reminders SET is_sent = 1, status = 'CANCELLED' WHERE id = ?", (rem_id,))
-                        await db.commit()
-                        await event.reply(f"✅ **{target_num}-eslatma** bekor qilindi:\n📝 *{rem_msg}*")
-                        return
-
-                    # 2. Agar foydalanuvchi to'g'ridan-to'g'ri DB ID sini yozgan bo'lsa
                     cursor2 = await db.execute("SELECT id, message FROM reminders WHERE id = ? AND is_sent = 0", (target_num,))
                     row2 = await cursor2.fetchone()
                     if row2:
@@ -117,8 +150,8 @@ def register_reminders_handlers(client):
                         await event.reply(f"✅ Eslatma bekor qilindi:\n📝 *{row2['message']}*")
                         return
 
-                    await event.reply(f"⚠️ {target_num}-raqamli eslatma topilmadi. Faol eslatmalar soni: {len(rows)} ta.")
-                    return
+                await event.reply(f"⚠️ {target_num}-raqamli eslatma topilmadi. Faol eslatmalar soni: {len(unified)} ta.")
+                return
 
         now_dt = datetime.now(TZ)
         trigger_dt = None
@@ -205,32 +238,33 @@ def register_reminders_handlers(client):
         trigger_str = trigger_dt.strftime("%Y-%m-%d %H:%M:%S")
         created_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
+        # PRINCE Core ga sinxronlash: muvaffaqiyatli bo'lsa Core reminder_worker yagona yetkazuvchi bo'ladi (dublikat yo'q!)
+        synced = await get_prince_bridge().create_reminder(reminder_text, trigger_dt.isoformat(), channel="both")
+        local_sent = 1 if synced else 0
+        local_status = "SYNCED_CORE" if synced else "PENDING"
+
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
                 """INSERT INTO reminders (user_id, chat_id, message, remind_at, is_sent, status, created_at)
-                   VALUES (?, ?, ?, ?, 0, 'PENDING', ?)""",
-                (event.sender_id, event.chat_id, reminder_text, trigger_str, created_str)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (event.sender_id, event.chat_id, reminder_text, trigger_str, local_sent, local_status, created_str)
             )
             await db.commit()
 
-        synced = await get_prince_bridge().create_reminder(reminder_text, trigger_dt.isoformat())
-        sync_note = "\n🔗 *PRINCE Dashboard taqvimiga qo'shildi*" if synced else ""
+        sync_note = "\n🔗 *PRINCE Core & Dashboard taqvimiga sinxronlandi*" if synced else ""
         await event.reply(f"⏰ **Eslatma saqlandi!**\n📅 **Vaqti:** `{trigger_str}`\n📝 **Vazifa:** {reminder_text}{sync_note}")
 
     @client.on(events.NewMessage(outgoing=True, pattern=r'^/reminders$'))
     async def list_reminders(event):
-        async with aiosqlite.connect(DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT id, message, remind_at FROM reminders WHERE is_sent = 0 ORDER BY remind_at ASC LIMIT 15")
-            rows = await cursor.fetchall()
-
-        if not rows:
+        unified = await _list_unified_reminders()
+        if not unified:
             await event.reply("📭 Faol eslatmalar mavjud emas.")
             return
 
         lines = ["⏰ **FAOL ESLATMALAR RO'YXATI:**\n"]
-        for idx, r in enumerate(rows, start=1):
-            time_str = r['remind_at'][:16]
-            lines.append(f"{idx}. [{time_str}] {r['message']}")
+        for idx, r in enumerate(unified[:20], start=1):
+            time_str = str(r['remind_at']).replace('T', ' ')[:16]
+            tag = " 🌐" if r["origin"] == "core" else ""
+            lines.append(f"{idx}. [{time_str}] {r['message']}{tag}")
         lines.append("\n💡 *Bekor qilish uchun:* `/remind cancel <tartib_raqam>`\n*Masalan:* `/remind cancel 1`")
         await event.reply("\n".join(lines))

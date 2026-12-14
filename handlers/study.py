@@ -10,9 +10,38 @@ import config
 from database.connection import get_db, DB_PATH
 from services.notification_service import notification_service, Priority
 from services.notification_bot_router import notification_bot_router
+from services.prince_bridge import get_prince_bridge
 
 logger = logging.getLogger("StudyDeadlines")
 TZ = ZoneInfo(getattr(config, "TIMEZONE", "Asia/Tashkent"))
+
+
+def _deadline_core_title(subject: str, title: str) -> str:
+    return f"[{subject}] {title}"
+
+
+async def _sync_deadline_create(subject: str, title: str, due_date: str) -> bool:
+    if not get_prince_bridge().is_ready:
+        return False
+    res = await get_prince_bridge().create_task(
+        title=_deadline_core_title(subject, title),
+        priority="high",
+        due_at=f"{due_date}T09:00:00+05:00",
+    )
+    return res is not None
+
+
+async def _sync_deadline_status(subject: str, title: str, status: str) -> bool:
+    if not get_prince_bridge().is_ready:
+        return False
+    expected = _deadline_core_title(subject, title)
+    tasks = await get_prince_bridge().list_tasks() or []
+    for ct in tasks:
+        if ct.get("title") == expected:
+            if status == "delete":
+                return (await get_prince_bridge().delete_task(ct["id"])) is not None
+            return (await get_prince_bridge().update_task(ct["id"], status=status)) is not None
+    return False
 
 
 async def init_study_db():
@@ -204,6 +233,12 @@ async def _handle_delete_deadline_callback(cq: dict):
     except Exception as dberr:
         logger.error(f"Deadline delete error: {dberr}")
 
+    if title:
+        try:
+            await _sync_deadline_status(subject, title, "delete")
+        except Exception:
+            pass
+
     await notification_service.answer_callback_query(
         cq_id, text="Topshiriq muvaffaqiyatli o'chirildi! ✅"
     )
@@ -312,11 +347,13 @@ def register_study_handlers(client):
             d_id = cursor.lastrowid
             await db.close()
 
+            synced = await _sync_deadline_create(subject, task_title, due_date)
+            sync_note = "\n🔗 *PRINCE Dashboard taqvimiga qo'shildi*" if synced else ""
             await event.reply(
                 f"📚 **Yangi deadline saqlandi (ID: `#{d_id}`)**\n\n"
                 f"📖 Fan: **{subject}**\n"
                 f"📝 Vazifa: {task_title}\n"
-                f"📅 Muddat: `{due_date}`"
+                f"📅 Muddat: `{due_date}`{sync_note}"
             )
 
         # 2. Barcha deadlinelar: /deadlines
@@ -374,6 +411,12 @@ def register_study_handlers(client):
 
             d_id = int(arg)
             db = await get_db()
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT subject, title FROM study_deadlines WHERE id = ? AND user_id = ?",
+                (d_id, event.sender_id),
+            ) as c_sel:
+                drow = await c_sel.fetchone()
             cursor = await db.execute(
                 "UPDATE study_deadlines SET is_done = 1 WHERE id = ? AND user_id = ?",
                 (d_id, event.sender_id),
@@ -383,6 +426,11 @@ def register_study_handlers(client):
             await db.close()
 
             if updated > 0:
+                if drow:
+                    try:
+                        await _sync_deadline_status(drow["subject"], drow["title"], "done")
+                    except Exception:
+                        pass
                 await event.reply(f"✅ Topshiriq `#{d_id}` muvaffaqiyatli topshirildi deb belgilandi!")
             else:
                 await event.reply(f"❌ `#{d_id}` raqamli faol topshiriq topilmadi.")
@@ -396,6 +444,12 @@ def register_study_handlers(client):
 
             d_id = int(arg)
             db = await get_db()
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT subject, title FROM study_deadlines WHERE id = ? AND user_id = ?",
+                (d_id, event.sender_id),
+            ) as c_sel:
+                drow = await c_sel.fetchone()
             cursor = await db.execute(
                 "DELETE FROM study_deadlines WHERE id = ? AND user_id = ?",
                 (d_id, event.sender_id),
@@ -405,6 +459,11 @@ def register_study_handlers(client):
             await db.close()
 
             if deleted > 0:
+                if drow:
+                    try:
+                        await _sync_deadline_status(drow["subject"], drow["title"], "delete")
+                    except Exception:
+                        pass
                 await event.reply(f"🗑 `#{d_id}` raqamli topshiriq o'chirildi.")
             else:
                 await event.reply(f"❌ `#{d_id}` raqamli topshiriq topilmadi.")

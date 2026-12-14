@@ -6,8 +6,9 @@ from telethon import events
 from telethon.tl.types import User
 import config
 from services.key_manager import key_pool
+from services.prince_bridge import get_prince_bridge
 from services.text_utils import clean_telegram_markdown
-import google.generativeai as genai
+from google import genai
 
 logger = logging.getLogger("ChatStat")
 OWNER_ID = int(getattr(config, 'OWNER_ID', 0) or getattr(config, 'ADMIN_USER_ID', 0))
@@ -18,7 +19,7 @@ def make_progress_bar(pct_a: float, length: int = 10) -> str:
     return "█" * filled + "░" * (length - filled)
 
 async def generate_chat_vibe(my_name: str, partner_name: str, sample_dialog: list) -> str:
-    """Gemini orqali suhbatning qisqa va qiziqarli xarakteristikasini olish."""
+    """PRINCE AI Core yoki rasmiy google-genai SDK orqali suhbat kayfiyatini tahlil qilish."""
     if not sample_dialog:
         return "Muloqot tahlili uchun matn yetarli emas."
 
@@ -31,14 +32,22 @@ Suhbat:
 
 Faqat xulosani yozing, ortiqcha kirish so'zlarsiz:"""
 
+    if get_prince_bridge().is_ready:
+        core_res = await get_prince_bridge().chat_quick(prompt)
+        if core_res and core_res.get("reply"):
+            return clean_telegram_markdown(str(core_res["reply"]).strip())
+
     for _ in range(max(1, len(key_pool.keys))):
         key = key_pool.get_key()
         if not key:
             break
         try:
-            genai.configure(api_key=key)
-            model = genai.GenerativeModel("gemini-flash-latest")
-            res = await asyncio.to_thread(model.generate_content, prompt)
+            client = genai.Client(api_key=key)
+            res = await asyncio.to_thread(
+                client.models.generate_content,
+                model="gemini-2.5-flash",
+                contents=prompt,
+            )
             if res and res.text:
                 return clean_telegram_markdown(res.text.strip())
         except Exception as e:

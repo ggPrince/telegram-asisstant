@@ -88,6 +88,11 @@ def register_tasks_handlers(client):
 
             task_id = int(arg)
             db = await get_db()
+            async with db.execute(
+                "SELECT task FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, event.sender_id),
+            ) as c_sel:
+                trow = await c_sel.fetchone()
             cursor = await db.execute(
                 "UPDATE tasks SET status = 'IN_PROGRESS' WHERE id = ? AND user_id = ?",
                 (task_id, event.sender_id),
@@ -97,6 +102,15 @@ def register_tasks_handlers(client):
             await db.close()
 
             if updated > 0:
+                if trow and get_prince_bridge().is_ready:
+                    try:
+                        core_tasks = await get_prince_bridge().list_tasks() or []
+                        for ct in core_tasks:
+                            if ct.get("title") == trow["task"] and ct.get("status") != "in_progress":
+                                await get_prince_bridge().update_task(ct["id"], status="in_progress")
+                                break
+                    except Exception:
+                        pass
                 await event.reply(f"🔄 Vazifa `#{task_id}` holati **IN_PROGRESS** ga o'zgartirildi.")
             else:
                 await event.reply(f"❌ `#{task_id}` raqamli vazifa topilmadi.")
@@ -145,6 +159,11 @@ def register_tasks_handlers(client):
 
             task_id = int(arg)
             db = await get_db()
+            async with db.execute(
+                "SELECT task FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, event.sender_id),
+            ) as c_del:
+                trow = await c_del.fetchone()
             cursor = await db.execute(
                 "DELETE FROM tasks WHERE id = ? AND user_id = ?",
                 (task_id, event.sender_id),
@@ -154,6 +173,18 @@ def register_tasks_handlers(client):
             await db.close()
 
             if deleted > 0:
-                await event.reply(f"🗑 Vazifa `#{task_id}` butunlay o'chirildi.")
+                synced_del = False
+                if trow and get_prince_bridge().is_ready:
+                    try:
+                        core_tasks = await get_prince_bridge().list_tasks() or []
+                        for ct in core_tasks:
+                            if ct.get("title") == trow["task"]:
+                                res = await get_prince_bridge().delete_task(ct["id"])
+                                synced_del = res is not None
+                                break
+                    except Exception:
+                        pass
+                note_sync = "\n🔗 *PRINCE Dashboard'dan ham o'chirildi*" if synced_del else ""
+                await event.reply(f"🗑 Vazifa `#{task_id}` butunlay o'chirildi.{note_sync}")
             else:
                 await event.reply(f"❌ `#{task_id}` raqamli vazifa topilmadi.")

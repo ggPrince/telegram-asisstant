@@ -39,6 +39,20 @@ TZ = ZoneInfo(getattr(config, "TIMEZONE", "Asia/Tashkent"))
 OWNER_ID = int(getattr(config, "OWNER_ID", 0) or getattr(config, "ADMIN_USER_ID", 0))
 
 _telethon_client = None
+_PROCESSED_CONFIRM_CBS: dict[str, float] = {}
+_CONFIRM_CB_TTL_SEC = 600.0
+
+
+def _claim_prince_callback(conf_id: str) -> bool:
+    """Confirmation inline tugmasini qayta bosish (replay) dan himoyalaydi."""
+    now = time.monotonic()
+    expired = [k for k, ts in _PROCESSED_CONFIRM_CBS.items() if now - ts > _CONFIRM_CB_TTL_SEC]
+    for k in expired:
+        _PROCESSED_CONFIRM_CBS.pop(k, None)
+    if conf_id in _PROCESSED_CONFIRM_CBS:
+        return False
+    _PROCESSED_CONFIRM_CBS[conf_id] = now
+    return True
 
 
 def _cmd_matches(msg: dict, commands: tuple[str, ...]) -> bool:
@@ -523,13 +537,19 @@ async def handle_menu_callback(cq: dict):
             text, kb = await _build_prince_view()
         elif cq_data.startswith("menu:prince:approve:"):
             cid = cq_data.split("menu:prince:approve:", 1)[1]
-            res = await get_prince_bridge().approve_confirmation(cid)
-            toast = "✅ Amal tasdiqlandi va bajarildi" if res else "⚠️ Tasdiqlab bo'lmadi (PIN kerak yoki muddati o'tgan)"
+            if not _claim_prince_callback(cid):
+                toast = "⏳ Bu tasdiqlash allaqachon qayta ishlangan"
+            else:
+                res = await get_prince_bridge().approve_confirmation(cid)
+                toast = "✅ Amal tasdiqlandi va bajarildi" if res else "⚠️ Tasdiqlab bo'lmadi (PIN kerak yoki muddati o'tgan)"
             text, kb = await _build_prince_view()
         elif cq_data.startswith("menu:prince:reject:"):
             cid = cq_data.split("menu:prince:reject:", 1)[1]
-            res = await get_prince_bridge().reject_confirmation(cid)
-            toast = "❌ Amal rad etildi" if res else "⚠️ Rad etib bo'lmadi"
+            if not _claim_prince_callback(cid):
+                toast = "⏳ Bu tasdiqlash allaqachon qayta ishlangan"
+            else:
+                res = await get_prince_bridge().reject_confirmation(cid)
+                toast = "❌ Amal rad etildi" if res else "⚠️ Rad etib bo'lmadi"
             text, kb = await _build_prince_view()
         else:
             toast = "Noma'lum tugma"
