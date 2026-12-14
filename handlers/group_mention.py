@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from telethon import events
+from telethon.errors import ChannelPrivateError, ChatWriteForbiddenError
 from telethon.tl.types import ChannelParticipantsAdmins, User
 
 import config
@@ -95,6 +96,10 @@ def register_group_mention_handlers(client):
                 try:
                     await client.send_message(chat_id, msg_body, reply_to=reply_to_id)
                     sent_count += len(batch)
+                except (ChannelPrivateError, ChatWriteForbiddenError) as perm_err:
+                    logger.warning(f"Mention to'xtatildi (ruxsat yo'q): {perm_err}")
+                    active_mentions[chat_id] = False
+                    break
                 except Exception as send_err:
                     logger.warning(f"Mention xabarini yuborishda xatolik: {send_err}")
 

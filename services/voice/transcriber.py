@@ -62,9 +62,8 @@ def detect_audio_mime(file_path: str) -> str:
     return "audio/ogg"
 
 GEMINI_AUDIO_MODELS = [
-    "gemini-flash-latest",
     "gemini-2.5-flash",
-    "gemini-1.5-flash"
+    "gemini-flash-latest"
 ]
 
 async def transcribe_with_gemini(file_path: str) -> str:
@@ -103,6 +102,7 @@ async def transcribe_with_gemini(file_path: str) -> str:
             except Exception as e:
                 err_str = str(e).lower()
                 if "429" in err_str or "quota" in err_str or "rate" in err_str:
+                    key_pool.report_rate_limit(key)
                     logger.warning(f"Gemini STT key limit ({model_name}), keyingi kalitga o'tilmoqda...")
                     continue
                 else:
@@ -132,7 +132,7 @@ To'g'rilangan:"""
 
     try:
         resp = client.chat.completions.create(
-            model="qwen-2.5-32b",
+            model="llama-3.3-70b-versatile",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
             max_tokens=100

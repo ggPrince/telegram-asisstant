@@ -15,6 +15,7 @@ from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 from telethon import events
 from telethon.errors import (
+    ChatGuestSendForbiddenError,
     ChatSendStickersForbiddenError,
     ChatWriteForbiddenError,
     FloodWaitError,
@@ -1363,9 +1364,17 @@ def register_quote_handlers(client):
                 await event.delete()
             except Exception:
                 pass
+        except (ChatGuestSendForbiddenError, ChatWriteForbiddenError, ChatSendStickersForbiddenError):
+            try:
+                await event.edit("⚠️ Bu chatda stiker yuborish cheklangan.")
+            except Exception:
+                pass
         except Exception as e:
             logger.error(f"/quote xatosi: {e}", exc_info=True)
-            await event.edit(f"⚠️ Stiker yasashda xatolik: `{str(e)[:150]}`")
+            try:
+                await event.edit(f"⚠️ Stiker yasashda xatolik: `{str(e)[:150]}`")
+            except Exception:
+                pass
 
     @client.on(events.NewMessage(incoming=True, pattern=r"^/(?:quote|q)(?:@\w+)?(?:\s+(.*))?$"))
     async def group_incoming_quote_handler(event):
@@ -1404,7 +1413,7 @@ def register_quote_handlers(client):
                 theme_name=theme_name,
                 custom_text="",
             )
-        except (ChatWriteForbiddenError, ChatSendStickersForbiddenError) as perm_err:
+        except (ChatGuestSendForbiddenError, ChatWriteForbiddenError, ChatSendStickersForbiddenError) as perm_err:
             logger.warning(f"Chatda stiker/xabar yuborish taqiqlangan ({type(perm_err).__name__}): chat_id={event.chat_id}")
         except FloodWaitError as fw:
             logger.warning(f"Guruh /quote FloodWait ({fw.seconds}s): chat_id={event.chat_id}")

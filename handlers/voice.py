@@ -328,7 +328,10 @@ def register_voice_handlers(client):
             logger.info(f"📌 [Aniqlangan Intent]: {intent} | Data: {data}")
 
             if status_msg:
-                await status_msg.edit(f"🗣 *\"`{raw_text}`\"*\n🧠 *Tahlil qilinmoqda...*")
+                try:
+                    await status_msg.edit(f"🗣 *\"`{raw_text}`\"*\n🧠 *Tahlil qilinmoqda...*")
+                except Exception:
+                    status_msg = None
 
             # -------------------------------------------------------------
             # INTENT: POMODORO BOSHLASH (POMODORO_START)
