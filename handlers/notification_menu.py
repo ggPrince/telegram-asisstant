@@ -67,6 +67,20 @@ def _format_money(amount: float) -> str:
     return f"{int(amount):,} so'm".replace(",", " ")
 
 
+def _get_dashboard_url() -> str:
+    url = str(getattr(config, "PRINCE_DASHBOARD_URL", "") or "").strip()
+    if url.startswith("https://"):
+        return url
+    return ""
+
+
+def _dashboard_webapp_button(label: str = "🖥 PRINCE AI Dashboard") -> dict | None:
+    url = _get_dashboard_url()
+    if not url:
+        return None
+    return {"text": label, "web_app": {"url": url}}
+
+
 async def _build_home_menu() -> tuple[str, dict]:
     """Boshqaruv panelining bosh sahifasi matni va inline tugmalari."""
     online_on = await is_always_online_enabled()
@@ -143,8 +157,12 @@ async def _build_home_menu() -> tuple[str, dict]:
         f"🕒 <i>Yangilandi: {now_str}</i>"
     )
 
-    keyboard = {
-        "inline_keyboard": [
+    rows = []
+    dash_btn = _dashboard_webapp_button("🖥 PRINCE AI Dashboard (Mini App)")
+    if dash_btn:
+        rows.append([dash_btn])
+    rows.extend(
+        [
             [{"text": online_btn, "callback_data": "menu:toggle:online"}],
             [{"text": ar_btn, "callback_data": "menu:toggle:autoreply"}],
             [{"text": cw_btn, "callback_data": "menu:toggle:contactwatch"}],
@@ -166,7 +184,8 @@ async def _build_home_menu() -> tuple[str, dict]:
                 {"text": "🔄 Yangilash", "callback_data": "menu:home"},
             ],
         ]
-    }
+    )
+    keyboard = {"inline_keyboard": rows}
     return text, keyboard
 
 
@@ -211,6 +230,9 @@ async def _build_prince_view() -> tuple[str, dict]:
             else:
                 lines.append("  <i>🔒 LEVEL 3: PIN tasdiq Dashboard orqali bajariladi.</i>")
                 kb_rows.append([{"text": f"❌ Rad etish ({cid[:6]})", "callback_data": f"menu:prince:reject:{cid}"}])
+    dash_btn = _dashboard_webapp_button("🖥 Dashboardni ochish (Mini App)")
+    if dash_btn:
+        kb_rows.append([dash_btn])
     kb_rows.append([
         {"text": "🔄 Yangilash", "callback_data": "menu:view:prince"},
         {"text": "⬅️ Bosh menyu", "callback_data": "menu:home"},
@@ -459,20 +481,59 @@ async def handle_menu_command(msg: dict):
     )
 
 
+async def handle_dashboard_command(msg: dict):
+    """Notification Botda /dashboard yoki /app yuborilganda Mini App tugmasini yuboradi."""
+    chat_id = msg.get("chat", {}).get("id")
+    msg_id = msg.get("message_id")
+    if not chat_id:
+        return
+    dash_btn = _dashboard_webapp_button("🖥 PRINCE AI Dashboardni ochish")
+    if not dash_btn:
+        await notification_service.send_message_to_chat(
+            chat_id,
+            "⚠️ <code>PRINCE_DASHBOARD_URL</code> HTTPS manzili sozlanmagan.",
+            parse_mode="HTML",
+            reply_to_message_id=msg_id,
+        )
+        return
+    text = (
+        "🖥 <b>PRINCE AI — Telegram Mini App</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "Quyidagi tugmani bosib shaxsiy <b>PRINCE AI Dashboard</b> ni to'g'ridan-to'g'ri Telegram ichida oching.\n\n"
+        "🔐 <i>Avto-kirish Telegram HMAC-SHA256 imzosi orqali faqat sizning akkauntingiz uchun himoyalangan.</i>\n"
+        "📡 <i>Eslatma: Dashboard xavfsizlik uchun faqat Tailscale tarmog'ida ochiladi — telefoningizda Tailscale yoqiq bo'lsin.</i>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [dash_btn],
+            [{"text": "🎛 Userbot Menyusi", "callback_data": "menu:home"}],
+        ]
+    }
+    await notification_service.send_message_to_chat(
+        chat_id, text, parse_mode="HTML", reply_markup=kb, reply_to_message_id=msg_id
+    )
+
+
 async def handle_start_help_command(msg: dict):
-    """Notification Botda /start va /help xabari (boshqaruv paneli tugmasi bilan)."""
+    """Notification Botda /start va /help xabari (Mini App va boshqaruv paneli tugmalari bilan)."""
     chat_id = msg.get("chat", {}).get("id")
     if not chat_id:
         return
     help_msg = (
         "🔔 <b>Notification Bot faol!</b>\n\n"
+        "• 🖥 <b>/dashboard</b> — PRINCE AI Web Dashboard (Telegram Mini App)\n"
         "• 🎛 <b>/menu</b> — Userbot Boshqaruv Paneli (Always Online, Auto-Reply, Live Bio, Kontakt kuzatuvi, Fake Action, Avto-Reaksiya, Statistika, Vazifalar, Xarajatlar)\n"
         "• 🎭 <b>/fake</b> — Masofadan soxta <i>yozmoqda/ovoz/krujok</i> boshqaruvi\n"
         "• ❤️ <b>/autoreact</b> — Kanallar va do'stlarga avto-reaksiya boshqaruvi\n"
         "• 🎵 <b>Yandex Music:</b> Istalgan <code>music.yandex.ru / .uz</code> havolasini yuborsangiz trek ma'lumoti, muqova, rasmiy preview va platforma havolalarini qaytaraman.\n"
         "• 🗑 AntiDelete, Deadlinelar va Kontakt o'zgarishi bildirishnomalari ham shu yerga keladi."
     )
-    kb = {"inline_keyboard": [[{"text": "🎛 Boshqaruv Panelini ochish", "callback_data": "menu:home"}]]}
+    rows = []
+    dash_btn = _dashboard_webapp_button("🖥 PRINCE AI Dashboard (Mini App)")
+    if dash_btn:
+        rows.append([dash_btn])
+    rows.append([{"text": "🎛 Boshqaruv Panelini ochish", "callback_data": "menu:home"}])
+    kb = {"inline_keyboard": rows}
     await notification_service.send_message_to_chat(
         chat_id, help_msg, parse_mode="HTML", reply_markup=kb
     )
@@ -570,13 +631,14 @@ async def handle_menu_callback(cq: dict):
 
 
 async def _sync_bot_commands():
-    """@PrinceNotification_bot menyu tugmasiga /menu va /help buyruqlarini biriktiradi."""
+    """@PrinceNotification_bot buyruqlari va doimiy Dashboard Mini App Menu Button'ini sozlaydi."""
     token = getattr(config, "NOTIFICATION_BOT_TOKEN", "")
     if not token:
         return
-    url = f"https://api.telegram.org/bot{token}/setMyCommands"
+    cmd_url = f"https://api.telegram.org/bot{token}/setMyCommands"
     payload = {
         "commands": [
+            {"command": "dashboard", "description": "PRINCE AI Web Dashboard (Mini App)"},
             {"command": "menu", "description": "Userbot Boshqaruv Paneli"},
             {"command": "fake", "description": "Fake Action (yozmoqda/ovoz) boshqaruvi"},
             {"command": "autoreact", "description": "Avto-reaksiya (kanallar/do'stlar)"},
@@ -587,18 +649,37 @@ async def _sync_bot_commands():
             {"command": "help", "description": "Bot imkoniyatlari haqida"},
         ]
     }
+    dash_url = _get_dashboard_url()
+    chat_id_raw = str(getattr(config, "NOTIFICATION_CHAT_ID", "") or OWNER_ID or "").strip()
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as s:
-            await s.post(url, json=payload)
+            await s.post(cmd_url, json=payload)
+            if dash_url:
+                menu_url = f"https://api.telegram.org/bot{token}/setChatMenuButton"
+                menu_payload: dict = {
+                    "menu_button": {
+                        "type": "web_app",
+                        "text": "Dashboard",
+                        "web_app": {"url": dash_url},
+                    }
+                }
+                if chat_id_raw.lstrip("-").isdigit():
+                    menu_payload["chat_id"] = int(chat_id_raw)
+                await s.post(menu_url, json=menu_payload)
     except Exception:
         pass
 
 
 def register_notification_menu_handlers(client):
-    """Notification Bot /menu Boshqaruv Panelini ro'yxatdan o'tkazadi."""
+    """Notification Bot /menu, /dashboard va /start handlerlarini ro'yxatdan o'tkazadi."""
     global _telethon_client
     _telethon_client = client
 
+    notification_bot_router.register_message_handler(
+        matcher=lambda m: _cmd_matches(m, ("/dashboard", "/app", "/web")),
+        handler=handle_dashboard_command,
+        name="notif_bot_dashboard",
+    )
     notification_bot_router.register_message_handler(
         matcher=lambda m: _cmd_matches(m, ("/menu", "/panel", "/control")),
         handler=handle_menu_command,

@@ -4,13 +4,18 @@ Protected by X-Service-Token (matches PRINCE_SERVICE_TOKEN).
 Allows Web Dashboard to read/toggle userbot modules and allows Core Automation Engine
 to deliver Telegram notifications cleanly via @PrinceNotification_bot.
 """
+import hashlib
 import hmac
+import json
 import logging
 import os
 import time
 from typing import Any
+from urllib.parse import parse_qsl
 
 from aiohttp import web
+
+import config
 
 from handlers.always_online import (
     get_always_online_telemetry,
@@ -149,11 +154,99 @@ async def handle_notify(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+def verify_telegram_webapp_init_data(
+    init_data: str,
+    bot_token: str,
+    *,
+    max_age_seconds: int = 300,
+    now_ts: int | None = None,
+) -> dict[str, Any] | None:
+    """Verify Telegram Mini App `initData` via official HMAC-SHA256 using Notification Bot token."""
+    raw = (init_data or "").strip()
+    token = (bot_token or "").strip()
+    if not raw or not token:
+        return None
+    try:
+        pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=False)
+    except Exception:
+        return None
+
+    received_hash = ""
+    check_pairs: list[tuple[str, str]] = []
+    data_map: dict[str, str] = {}
+    for k, v in pairs:
+        if k == "hash":
+            received_hash = v.strip().lower()
+        else:
+            check_pairs.append((k, v))
+            data_map[k] = v
+
+    if not received_hash or len(received_hash) != 64:
+        return None
+
+    check_pairs.sort(key=lambda item: item[0])
+    data_check_string = "\n".join(f"{k}={v}" for k, v in check_pairs)
+    secret_key = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
+    expected_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest().lower()
+    if not hmac.compare_digest(expected_hash, received_hash):
+        return None
+
+    try:
+        auth_date = int(data_map.get("auth_date", "0"))
+    except ValueError:
+        return None
+    current_ts = int(time.time()) if now_ts is None else int(now_ts)
+    age = current_ts - auth_date
+    if auth_date <= 0 or age < -30 or age > max_age_seconds:
+        return None
+
+    user_raw = data_map.get("user", "")
+    if not user_raw:
+        return None
+    try:
+        user_obj = json.loads(user_raw)
+        tg_id = int(user_obj.get("id", 0))
+    except Exception:
+        return None
+    if tg_id <= 0:
+        return None
+
+    return {
+        "valid": True,
+        "telegram_id": tg_id,
+        "username": str(user_obj.get("username") or ""),
+        "first_name": str(user_obj.get("first_name") or ""),
+        "auth_date": auth_date,
+    }
+
+
+async def handle_verify_webapp(request: web.Request) -> web.Response:
+    if not _authorized(request):
+        return web.json_response({"detail": "Unauthorized"}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"detail": "Invalid JSON"}, status=400)
+
+    init_data = str(body.get("init_data") or "")
+    try:
+        max_age = max(30, min(3600, int(body.get("max_age_seconds", 300))))
+    except (TypeError, ValueError):
+        max_age = 300
+
+    bot_token = (getattr(config, "NOTIFICATION_BOT_TOKEN", "") or os.getenv("NOTIFICATION_BOT_TOKEN", "")).strip()
+    verified = verify_telegram_webapp_init_data(init_data, bot_token, max_age_seconds=max_age)
+    if not verified:
+        return web.json_response({"valid": False}, status=401)
+    return web.json_response(verified)
+
+
 def create_control_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/internal/status", handle_status)
     app.router.add_post("/internal/toggle", handle_toggle)
     app.router.add_post("/internal/notify", handle_notify)
+    app.router.add_post("/internal/verify-webapp", handle_verify_webapp)
     return app
 
 

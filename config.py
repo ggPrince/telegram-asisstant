@@ -43,3 +43,8 @@ VOICE_RATE_LIMIT_PER_MINUTE = int(raw_rate_limit) if raw_rate_limit.isdigit() el
 # Media & YouTube Data API
 YOUTUBE_API_KEY = (os.getenv("YOUTUBE_API_KEY") or "").strip()
 MEDIA_PROXY_URL = (os.getenv("MEDIA_PROXY_URL") or "").strip()
+
+# PRINCE AI Web Dashboard (Telegram Mini App HTTPS URL)
+PRINCE_DASHBOARD_URL = (
+    os.getenv("PRINCE_DASHBOARD_URL") or "https://telegram-assistant.tailfb19db.ts.net"
+).strip()
