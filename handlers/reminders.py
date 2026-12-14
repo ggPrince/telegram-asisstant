@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from telethon import events
 import config
 from services.notification_service import notification_service, Priority
+from services.prince_bridge import get_prince_bridge
 
 logger = logging.getLogger("Reminders")
 DB_PATH = os.path.join(config.DATA_DIR, "assistant.db")
@@ -212,7 +213,9 @@ def register_reminders_handlers(client):
             )
             await db.commit()
 
-        await event.reply(f"⏰ **Eslatma saqlandi!**\n📅 **Vaqti:** `{trigger_str}`\n📝 **Vazifa:** {reminder_text}")
+        synced = await get_prince_bridge().create_reminder(reminder_text, trigger_dt.isoformat())
+        sync_note = "\n🔗 *PRINCE Dashboard taqvimiga qo'shildi*" if synced else ""
+        await event.reply(f"⏰ **Eslatma saqlandi!**\n📅 **Vaqti:** `{trigger_str}`\n📝 **Vazifa:** {reminder_text}{sync_note}")
 
     @client.on(events.NewMessage(outgoing=True, pattern=r'^/reminders$'))
     async def list_reminders(event):

@@ -1,6 +1,7 @@
 from telethon import events
 import config
 from database.connection import get_db
+from services.prince_bridge import get_prince_bridge
 
 
 def register_notes_handlers(client):
@@ -28,7 +29,9 @@ def register_notes_handlers(client):
             note_id = cursor.lastrowid
             await db.close()
 
-            await event.reply(f"✅ Eslatma saqlandi (ID: `#{note_id}`)\n📝 {content}")
+            synced = await get_prince_bridge().create_note(content)
+            sync_note = "\n🔗 *PRINCE Dashboard bilan sinxronlandi*" if synced else ""
+            await event.reply(f"✅ Eslatma saqlandi (ID: `#{note_id}`)\n📝 {content}{sync_note}")
 
         # 2. Barcha eslatmalarni ko'rish: /notes
         elif text == "/notes":
@@ -40,13 +43,19 @@ def register_notes_handlers(client):
                 rows = await cursor.fetchall()
             await db.close()
 
-            if not rows:
+            core_notes = await get_prince_bridge().list_notes() or []
+            dash_notes = [n for n in core_notes if "telegram" not in (n.get("tags") or [])]
+            if not rows and not dash_notes:
                 await event.reply("📭 Hozircha hech qanday eslatma yo'q.")
                 return
 
             response = "📋 **Sizning eslatmalaringiz:**\n\n"
             for row in rows:
                 response += f"• `#{row['id']}`: {row['content']}\n"
+            if dash_notes:
+                response += "\n🌐 **Dashboard qaydlari:**\n"
+                for dn in dash_notes[:8]:
+                    response += f"• {dn.get('title', '')}: {dn.get('content', '')[:120]}\n"
             response += "\nO'chirish uchun: `/delnote ID`"
             await event.reply(response)
 

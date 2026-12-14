@@ -5,6 +5,7 @@ from telethon import events
 from groq import Groq
 import config
 from services.key_manager import key_pool
+from services.prince_bridge import get_prince_bridge
 from services.text_utils import clean_telegram_markdown
 import aiohttp
 
@@ -20,6 +21,12 @@ async def generate_summary(text: str) -> str:
         "Ortiqcha gap yoki kirish so'zlar yozmang — FAQAT xulosaning o'zini bering:\n\n"
         f"Matn:\n\"\"\"{text[:4000]}\"\"\""
     )
+
+    # 0. Yagona PRINCE AI Core Router orqali sinash
+    if get_prince_bridge().is_ready:
+        core_res = await get_prince_bridge().chat_quick(prompt)
+        if core_res and core_res.get('content'):
+            return core_res['content'].strip()
 
     # 1. Groq orqali sinash
     if GROQ_API_KEY:

@@ -3,6 +3,9 @@ from telethon import events
 import config
 from services.voice.trigger_detector import is_ai_trigger
 from services.gemini_agent import process_ai_query
+from services.prince_bridge import get_prince_bridge
+
+_TG_HINTS = ('chat', 'suhbat', 'oqilmagan', "o'qilmagan", 'saved', 'guruh', 'kanal', 'xabar', 'yoz', 'yubor', 'dialog')
 
 logger = logging.getLogger("TextAIHandler")
 
@@ -42,7 +45,13 @@ def register_text_ai_handlers(client):
         try:
             # "O'ylanmoqda" matni o'rniga tabiiy Telegram typing chiqarish (kechikishni yo'qotadi)
             async with client.action(event.chat_id, 'typing'):
-                ai_reply = await process_ai_query(client, prompt, source="text")
+                ai_reply = None
+                if not any(k in prompt.lower() for k in _TG_HINTS) and get_prince_bridge().is_ready:
+                    cres = await get_prince_bridge().chat_quick(prompt)
+                    if cres and cres.get('content'):
+                        ai_reply = cres['content']
+                if not ai_reply:
+                    ai_reply = await process_ai_query(client, prompt, source="text")
                 await event.reply(ai_reply)
         except Exception as e:
             logger.error(f"Text AI xatosi: {e}", exc_info=True)

@@ -4,6 +4,12 @@ from telethon import events
 import config
 from services.gemini_agent import process_ai_query
 from services.ai_tools import find_chat
+from services.prince_bridge import get_prince_bridge
+
+_TELEGRAM_LOCAL_HINTS = (
+    'chat', 'suhbat', 'oqilmagan', "o'qilmagan", 'saved', 'guruh', 'kanal',
+    'xabar', 'yoz', 'yubor', 'dialog', 'kontakt', 'oxirgi',
+)
 
 logger = logging.getLogger("AIHandler")
 
@@ -50,9 +56,20 @@ def register_ai_handlers(client):
         except Exception:
             pass
 
-        # Gemini Agent orqali so'rovni bajarish
+        # Umumiy savollarni yagona PRINCE AI Core (5-qatlamli xotira + RAG) orqali bajarish,
+        # Telegram chat vositalari talab qilinsa yoki Core o'chiq bo'lsa lokal gemini_agent ishlaydi.
         try:
-            response_text = await process_ai_query(client, prompt.strip())
+            clean_prompt = prompt.strip()
+            low_p = clean_prompt.lower()
+            is_tg_local = any(k in low_p for k in _TELEGRAM_LOCAL_HINTS)
+            response_text = None
+            if not is_tg_local and get_prince_bridge().is_ready:
+                core_res = await get_prince_bridge().chat_quick(clean_prompt)
+                if core_res and core_res.get('content'):
+                    prov = core_res.get('provider', 'prince-core')
+                    response_text = f"{core_res['content']}\n\n_⚡ PRINCE AI Core ({prov})_"
+            if not response_text:
+                response_text = await process_ai_query(client, clean_prompt)
             
             # Natijani xabar qilish
             if status_msg:
@@ -131,6 +148,26 @@ def register_ai_handlers(client):
                 await event.edit(fail_msg)
             else:
                 await event.reply(fail_msg)
+
+    @client.on(events.NewMessage(pattern=r'^/(?:prince|p)(?:\s+(.*))?$'))
+    async def prince_core_chat_handler(event):
+        if event.sender_id != OWNER_ID and not event.out:
+            return
+        q = (event.pattern_match.group(1) or '').strip()
+        if not q:
+            msg = "⚡ **PRINCE AI Core**\nFoydalanish: `/prince <savol>` — yagona shaxsiy xotira va hujjatlar bazasi bilan suhbat."
+            await (event.edit(msg) if event.out else event.reply(msg))
+            return
+        status_msg = await (event.edit("⚡ *PRINCE AI Core o'ylamoqda...*") if event.out else event.reply("⚡ *PRINCE AI Core o'ylamoqda...*"))
+        core_res = await get_prince_bridge().chat_quick(q)
+        if core_res and core_res.get('content'):
+            out = f"{core_res['content']}\n\n_⚡ PRINCE AI Core ({core_res.get('provider')}/{core_res.get('model')})_"
+            try:
+                await status_msg.edit(out)
+            except Exception:
+                await status_msg.edit(out, parse_mode=None)
+        else:
+            await status_msg.edit("⚠️ PRINCE AI Core bilan ulanib bo'lmadi. `/ai` orqali urinib ko'ring.")
 
     @client.on(events.NewMessage(pattern=r'^/(?:clearmemory|resetai)'))
     async def clear_memory_handler(event):

@@ -74,6 +74,8 @@ from handlers.cloud_backup import register_cloud_backup_handlers
 from handlers.group_mention import register_group_mention_handlers
 from handlers.contact_mutual import register_contact_mutual_handlers
 from handlers.notification_menu import register_notification_menu_handlers
+from handlers.rag_index import register_rag_index_handlers
+from services.control_server import start_control_server
 
 logging.basicConfig(
     level=logging.INFO,
@@ -221,6 +223,7 @@ async def main():
     register_group_mention_handlers(client)
     register_contact_mutual_handlers(client)
     register_notification_menu_handlers(client)
+    register_rag_index_handlers(client)
     
     logger.info("Barcha yangi modullar (TTS, Media, Music, PDF, Zip, Telegraph, Sticker, Carbon, Ghost, CleanMeta, ScanLink, GroupStat, AlwaysOnline, MorningBriefing, CloudBackup, GroupMention, ContactMutual, NotificationMenu, QuoteSticker, LiveBio, FakeAction, Typewriter, AutoReact, VoiceConverter, PostFetcher, TempMail, AudioTagger, LyricsFinder, ImageSketch) muvaffaqiyatli ishga tushirildi!")
 
@@ -231,6 +234,7 @@ async def main():
         logger.warning(f"Sinxronizatsiyada ogohlantirish: {e}")
 
     asyncio.create_task(heartbeat_loop())
+    asyncio.create_task(start_control_server(client))
 
     print("User Client va Universal Notification tizimi to'liq ishga tushdi!")
     await client.run_until_disconnected()

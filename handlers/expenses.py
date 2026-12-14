@@ -1,6 +1,7 @@
 from telethon import events
 import config
 from database.connection import get_db
+from services.prince_bridge import get_prince_bridge
 
 
 def format_money(amount: float) -> str:
@@ -17,7 +18,7 @@ def register_expenses_handlers(client):
         text = event.raw_text.strip()
 
         # 1. Xarajat qo'shish: /addexpense <summa> <kategoriya/izoh>
-        if text.startswith("/addexpense") or text.startswith("/harajat") or text.startswith("/expense"):
+        if text.startswith("/addexpense") or text.startswith("/harajat") or text.startswith("/expense") or text.startswith("/exp "):
             parts = text.split(maxsplit=2)
             if len(parts) < 3:
                 await event.reply(
@@ -47,10 +48,12 @@ def register_expenses_handlers(client):
             exp_id = cursor.lastrowid
             await db.close()
 
+            synced = await get_prince_bridge().create_expense(amount, category)
+            sync_note = "\n🔗 *PRINCE Dashboard bilan sinxronlandi*" if synced else ""
             await event.reply(
                 f"💰 **Xarajat saqlandi (ID: `#{exp_id}`)**\n"
                 f"Summa: **{format_money(amount)}**\n"
-                f"Kategoriya: `{category}`"
+                f"Kategoriya: `{category}`{sync_note}"
             )
 
         # 2. Bugungi xarajatlar: /today

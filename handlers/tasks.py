@@ -1,6 +1,7 @@
 from telethon import events
 import config
 from database.connection import get_db
+from services.prince_bridge import get_prince_bridge
 
 STATUS_ICONS = {
     "TODO": "⏳",
@@ -17,9 +18,14 @@ def register_tasks_handlers(client):
 
         text = event.raw_text.strip()
 
-        # 1. Yangi vazifa qo'shish: /todo <matn>
-        if text.startswith("/todo ") or text.startswith("/task add "):
-            task_text = text[10:].strip() if text.startswith("/task add ") else text[6:].strip()
+        # 1. Yangi vazifa qo'shish: /todo <matn>, /task add <matn>, /task <matn>
+        if text.startswith("/todo ") or text.startswith("/task add ") or text.startswith("/task "):
+            if text.startswith("/task add "):
+                task_text = text[10:].strip()
+            elif text.startswith("/task "):
+                task_text = text[6:].strip()
+            else:
+                task_text = text[6:].strip()
             if not task_text:
                 await event.reply("⚠️ Vazifa matnini yozing.\nMasalan: `/todo Python o'rganish`")
                 return
@@ -33,10 +39,12 @@ def register_tasks_handlers(client):
             task_id = cursor.lastrowid
             await db.close()
 
+            synced = await get_prince_bridge().create_task(task_text)
+            sync_note = "\n🔗 *PRINCE Dashboard bilan sinxronlandi*" if synced else ""
             await event.reply(
                 f"⏳ **Yangi vazifa saqlandi (ID: `#{task_id}`)**\n"
                 f"📝 {task_text}\n"
-                f"Holati: `TODO`"
+                f"Holati: `TODO`{sync_note}"
             )
 
         # 2. Barcha vazifalar ro'yxati: /tasks
@@ -49,7 +57,9 @@ def register_tasks_handlers(client):
                 rows = await cursor.fetchall()
             await db.close()
 
-            if not rows:
+            dash_tasks = await get_prince_bridge().list_tasks(status="todo") or []
+            dash_only = [t for t in dash_tasks if t.get("source") == "dashboard"]
+            if not rows and not dash_only:
                 await event.reply("📭 Hozircha hech qanday vazifa yo'q.")
                 return
 
@@ -57,6 +67,10 @@ def register_tasks_handlers(client):
             for row in rows:
                 icon = STATUS_ICONS.get(row["status"], "⏳")
                 response += f"{icon} `#{row['id']}` [{row['status']}] {row['task']}\n"
+            if dash_only:
+                response += "\n🌐 **Dashboard vazifalari:**\n"
+                for dt in dash_only[:10]:
+                    response += f"• [{dt.get('priority', 'medium').upper()}] {dt.get('title', '')}\n"
 
             response += (
                 "\nBoshlash: `/doing ID`\n"
@@ -105,6 +119,19 @@ def register_tasks_handlers(client):
             await db.close()
 
             if updated > 0:
+                try:
+                    db2 = await get_db()
+                    async with db2.execute("SELECT task FROM tasks WHERE id = ?", (task_id,)) as c2:
+                        trow = await c2.fetchone()
+                    await db2.close()
+                    if trow and get_prince_bridge().is_ready:
+                        core_tasks = await get_prince_bridge().list_tasks() or []
+                        for ct in core_tasks:
+                            if ct.get("title") == trow["task"] and ct.get("status") != "done":
+                                await get_prince_bridge().update_task(ct["id"], status="done")
+                                break
+                except Exception:
+                    pass
                 await event.reply(f"✅ Vazifa `#{task_id}` bajarildi (**DONE**)!")
             else:
                 await event.reply(f"❌ `#{task_id}` raqamli vazifa topilmadi.")

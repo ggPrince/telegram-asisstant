@@ -32,6 +32,7 @@ from services import stat_db
 from services.notification_bot_router import notification_bot_router
 from services.notification_service import notification_service
 from services.stat_service import calculate_online_time, get_period_bounds
+from services.prince_bridge import get_prince_bridge
 
 logger = logging.getLogger("NotificationMenu")
 TZ = ZoneInfo(getattr(config, "TIMEZONE", "Asia/Tashkent"))
@@ -137,6 +138,7 @@ async def _build_home_menu() -> tuple[str, dict]:
             [{"text": fake_btn, "callback_data": "fake:home"}],
             [{"text": react_btn, "callback_data": "ar:home"}],
             [{"text": tm_btn, "callback_data": "tm:home"}],
+            [{"text": "🛡 PRINCE AI & Tasdiqlar", "callback_data": "menu:view:prince"}],
             [
                 {"text": "📊 Bugungi Stat", "callback_data": "menu:view:stat"},
                 {"text": "🎯 Vazifalar", "callback_data": "menu:view:tasks"},
@@ -152,6 +154,54 @@ async def _build_home_menu() -> tuple[str, dict]:
         ]
     }
     return text, keyboard
+
+
+async def _build_prince_view() -> tuple[str, dict]:
+    bridge = get_prince_bridge()
+    if not bridge.is_ready:
+        return (
+            "🛡 <b>PRINCE AI CORE</b>\n━━━━━━━━━━━━━━━━━━━━━━━━\n⚪️ Bridge o'chirilgan (<code>PRINCE_BRIDGE_ENABLED=false</code>).",
+            _detail_keyboard("menu:view:prince"),
+        )
+    ov = await bridge.get_overview()
+    confs = await bridge.list_pending_confirmations() or []
+    if not ov:
+        return (
+            "🛡 <b>PRINCE AI CORE</b>\n━━━━━━━━━━━━━━━━━━━━━━━━\n⚠️ Core API (<code>127.0.0.1:8100</code>) hozircha javob bermadi.",
+            _detail_keyboard("menu:view:prince"),
+        )
+    ai_calls = (ov.get("ai_usage_30d") or {}).get("total_calls", 0)
+    lines = [
+        "🛡 <b>PRINCE AI EKOTIZIMI</b>",
+        "━━━━━━━━━━━━━━━━━━━━━━━━",
+        f"🟢 <b>Core API:</b> Online",
+        f"🎯 <b>Ochiq vazifalar:</b> <code>{ov.get('open_tasks', 0)}</code>",
+        f"⏰ <b>Faol eslatmalar:</b> <code>{ov.get('pending_reminders', 0)}</code>",
+        f"💻 <b>Qurilmalar:</b> <code>{ov.get('devices_online', 0)}/{ov.get('devices_total', 0)}</code>",
+        f"🤖 <b>AI so'rovlar (30k):</b> <code>{ai_calls}</code>",
+        f"🔐 <b>Kutilayotgan tasdiqlar:</b> <code>{len(confs)}</code>",
+    ]
+    kb_rows = []
+    if confs:
+        lines.append("━━━━━━━━━━━━━━━━━━━━━━━━")
+        for c in confs[:4]:
+            cid = c["id"]
+            lvl = c.get("risk_level", 2)
+            summ = html.escape(str(c.get("human_summary", c.get("tool_name", "")))[:90])
+            lines.append(f"• <b>[L{lvl}]</b> {summ}")
+            if lvl < 3:
+                kb_rows.append([
+                    {"text": f"✅ Tasdiqlash ({cid[:6]})", "callback_data": f"menu:prince:approve:{cid}"},
+                    {"text": f"❌ Rad ({cid[:6]})", "callback_data": f"menu:prince:reject:{cid}"},
+                ])
+            else:
+                lines.append("  <i>🔒 LEVEL 3: PIN tasdiq Dashboard orqali bajariladi.</i>")
+                kb_rows.append([{"text": f"❌ Rad etish ({cid[:6]})", "callback_data": f"menu:prince:reject:{cid}"}])
+    kb_rows.append([
+        {"text": "🔄 Yangilash", "callback_data": "menu:view:prince"},
+        {"text": "⬅️ Bosh menyu", "callback_data": "menu:home"},
+    ])
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
 
 
 def _detail_keyboard(refresh_cb: str) -> dict:
@@ -469,6 +519,18 @@ async def handle_menu_callback(cq: dict):
             text, kb = await _build_expenses_view()
         elif cq_data == "menu:view:server":
             text, kb = await _build_server_view()
+        elif cq_data == "menu:view:prince":
+            text, kb = await _build_prince_view()
+        elif cq_data.startswith("menu:prince:approve:"):
+            cid = cq_data.split("menu:prince:approve:", 1)[1]
+            res = await get_prince_bridge().approve_confirmation(cid)
+            toast = "✅ Amal tasdiqlandi va bajarildi" if res else "⚠️ Tasdiqlab bo'lmadi (PIN kerak yoki muddati o'tgan)"
+            text, kb = await _build_prince_view()
+        elif cq_data.startswith("menu:prince:reject:"):
+            cid = cq_data.split("menu:prince:reject:", 1)[1]
+            res = await get_prince_bridge().reject_confirmation(cid)
+            toast = "❌ Amal rad etildi" if res else "⚠️ Rad etib bo'lmadi"
+            text, kb = await _build_prince_view()
         else:
             toast = "Noma'lum tugma"
 

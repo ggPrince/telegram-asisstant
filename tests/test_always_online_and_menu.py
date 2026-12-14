@@ -76,7 +76,8 @@ async def test_notification_menu_views_and_toggles(monkeypatch, tmp_path):
 
     text, kb = await notification_menu._build_home_menu()
     assert "USERBOT BOSHQARUV PANELI" in text
-    assert len(kb["inline_keyboard"]) == 10
+    assert len(kb["inline_keyboard"]) == 11
+    assert any(b.get("callback_data") == "menu:view:prince" for row in kb["inline_keyboard"] for b in row)
 
     for builder in (
         notification_menu._build_tasks_view,
